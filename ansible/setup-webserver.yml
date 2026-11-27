@@ -1,0 +1,57 @@
+---
+- name: Configure Web Server with NGINX, Python Flask, and Node Exporter
+  hosts: webserver
+  become: yes
+  tasks:
+    - name: Update apt and install NGINX, Python, and Node Exporter
+      apt:
+        update_cache: yes
+        name:
+          - nginx
+          - python3-pip
+          - python3-venv
+          - prometheus-node-exporter
+        state: present
+
+    - name: Create application directory
+      file:
+        path: /opt/webapp
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+
+    - name: Configure NGINX reverse proxy
+      template:
+        src: templates/nginx-app.conf.j2
+        dest: /etc/nginx/sites-available/default
+      notify: Reload NGINX
+
+    - name: Create systemd service for Python web app
+      copy:
+        dest: /etc/systemd/system/webapp.service
+        content: |
+          [Unit]
+          Description=DevOps Sample Python Web Application
+          After=network.target
+
+          [Service]
+          User=ubuntu
+          WorkingDirectory=/opt/webapp
+          ExecStart=/opt/webapp/venv/bin/python /opt/webapp/app.py
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable and start NGINX
+      systemd:
+        name: nginx
+        state: started
+        enabled: yes
+
+  handlers:
+    - name: Reload NGINX
+      systemd:
+        name: nginx
+        state: reloaded

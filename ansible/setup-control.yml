@@ -1,0 +1,147 @@
+---
+- name: Configure Jenkins, Prometheus, and Grafana on Control Node
+  hosts: control
+  become: yes
+  tasks:
+    - name: Create 512MB swap file for Jenkins + Prometheus + Grafana stability
+      shell: |
+        if [ ! -f /swapfile ]; then
+          fallocate -l 512M /swapfile
+          chmod 600 /swapfile
+          mkswap /swapfile
+          swapon /swapfile
+          echo '/swapfile none swap sw 0 0' >> /etc/fstab
+        fi
+      args:
+        creates: /swapfile
+
+    - name: Update apt cache and install dependencies (Java 21)
+      apt:
+        update_cache: yes
+        name:
+          - fontconfig
+          - openjdk-21-jre
+          - apt-transport-https
+          - software-properties-common
+          - wget
+          - curl
+          - ansible
+        state: present
+
+    - name: Set Java 21 as default
+      alternatives:
+        name: java
+        path: /usr/lib/jvm/java-21-openjdk-amd64/bin/java
+
+    - name: Create keyrings directory
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    # --- Install Jenkins ---
+    - name: Add Jenkins GPG key
+      get_url:
+        url: https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key
+        dest: /etc/apt/keyrings/jenkins-keyring.asc
+        mode: '0644'
+
+    - name: Add Jenkins repository
+      apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/"
+        filename: jenkins
+        state: present
+
+    - name: Install Jenkins
+      apt:
+        update_cache: yes
+        name: jenkins
+        state: present
+
+    - name: Ensure systemd override directory exists
+      file:
+        path: /etc/systemd/system/jenkins.service.d
+        state: directory
+        mode: '0755'
+
+    - name: Configure Jenkins Java 21 home, JVM memory limit, and startup timeout
+      copy:
+        dest: /etc/systemd/system/jenkins.service.d/override.conf
+        content: |
+          [Service]
+          Environment="JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64"
+          Environment="JENKINS_JAVA_OPTIONS=-Djava.awt.headless=true -Xms256m -Xmx512m"
+          TimeoutStartSec=300
+      notify: Restart Jenkins
+
+    - name: Reset failed systemd state for Jenkins
+      command: systemctl reset-failed jenkins
+      ignore_errors: yes
+
+    - name: Reload systemd and start Jenkins
+      systemd:
+        name: jenkins
+        daemon_reload: yes
+        state: started
+        enabled: yes
+
+    # --- Install Prometheus & Node Exporter ---
+    - name: Install Prometheus and Node Exporter via apt
+      apt:
+        name:
+          - prometheus
+          - prometheus-node-exporter
+        state: present
+
+    - name: Configure Prometheus scrape targets
+      template:
+        src: templates/prometheus.yml.j2
+        dest: /etc/prometheus/prometheus.yml
+      notify: Restart Prometheus
+
+    # --- Install Grafana ---
+    - name: Add Grafana GPG key
+      shell: wget -q -O - https://apt.grafana.com/gpg.key | gpg --dearmor | tee /etc/apt/keyrings/grafana.gpg > /dev/null
+      args:
+        creates: /etc/apt/keyrings/grafana.gpg
+
+    - name: Add Grafana repository
+      apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main"
+        filename: grafana
+        state: present
+
+    - name: Install Grafana
+      apt:
+        update_cache: yes
+        name: grafana
+        state: present
+
+    - name: Provision Prometheus datasource in Grafana
+      template:
+        src: templates/grafana-datasource.yml.j2
+        dest: /etc/grafana/provisioning/datasources/prometheus.yml
+      notify: Restart Grafana
+
+    - name: Ensure Grafana is started and enabled
+      systemd:
+        name: grafana-server
+        state: started
+        enabled: yes
+
+  handlers:
+    - name: Restart Jenkins
+      systemd:
+        name: jenkins
+        daemon_reload: yes
+        state: restarted
+
+    - name: Restart Prometheus
+      systemd:
+        name: prometheus
+        state: restarted
+
+    - name: Restart Grafana
+      systemd:
+        name: grafana-server
+        state: restarted
