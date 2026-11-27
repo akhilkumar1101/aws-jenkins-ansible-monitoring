@@ -1,0 +1,48 @@
+pipeline {
+    agent any
+
+    environment {
+        WEB_SERVER_IP = sh(script: "awk '/\\[webserver\\]/{getline; print \$1}' ansible/inventory.ini", returnStdout: true).trim()
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Unit Test') {
+            steps {
+                sh '''
+                    python3 -m venv venv
+                    ./venv/bin/pip install -r app/requirements.txt
+                    ./venv/bin/pytest app/test_app.py
+                '''
+            }
+        }
+
+        stage('Deploy via Ansible') {
+            steps {
+                withCredentials([sshUserPrivateKey(credentialsId: 'aws-ec2-ssh-key', keyFileVariable: 'SSH_KEY')]) {
+                    sh '''
+                        cat <<EOF > ansible/ci-inventory.ini
+[webserver]
+${WEB_SERVER_IP} ansible_user=ubuntu ansible_ssh_private_key_file=${SSH_KEY}
+EOF
+                        ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook -i ansible/ci-inventory.ini ansible/deploy-app.yml
+                    '''
+                }
+            }
+        }
+
+        stage('Health Check') {
+            steps {
+                sh '''
+                    sleep 3
+                    curl -f http://${WEB_SERVER_IP}/health
+                '''
+            }
+        }
+    }
+}
